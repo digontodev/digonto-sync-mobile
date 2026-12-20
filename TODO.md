@@ -22,6 +22,7 @@ This repo is the Android part; it moves into `digonto-sync/android/` once it wor
   - then `https://<server>:8090/get/client.sh` checked with that CA;
   - add the server device and the folder `digonto-sync` → `/storage/emulated/0/DigontoSync` (ask for the All-files permission);
   - private mode: global discovery off, relays off, NAT off.
+- [ ] App screen: status (connected / syncing / paused, server name, last sync), a **Pause/Resume** button (pauses the folder via the REST API and stops the service), **Rescan**, a list of the **15 most recent files** synced (SyncEngine.recent), and an "Open hub panel" button.
 - [ ] Push and watch Actions until "Build APK" is green. The APK is under Artifacts.
 
 ## Test
