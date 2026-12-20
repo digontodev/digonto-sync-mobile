@@ -40,20 +40,20 @@ object SyncEngine {
     )
 
     data class Status(
-        val joined: Boolean = false,
-        val running: Boolean = false,
-        val connected: Boolean = false,
-        val paused: Boolean = false,
-        val address: String = "",
-        val state: String = "",
-        val me: String = "",
-        val files: Long = 0,
-        val bytes: Long = 0,
-        val needFiles: Long = 0,
-        val needBytes: Long = 0,
-        val pct: Int = 0,
-        val serverPct: Int? = null,
-        val errors: Int = 0,
+        var joined: Boolean = false,
+        var running: Boolean = false,
+        var connected: Boolean = false,
+        var paused: Boolean = false,
+        var address: String = "",
+        var state: String = "",
+        var me: String = "",
+        var files: Long = 0,
+        var bytes: Long = 0,
+        var needFiles: Long = 0,
+        var needBytes: Long = 0,
+        var pct: Int = 0,
+        var serverPct: Int? = null,
+        var errors: Int = 0,
     )
 
     class EngineError(message: String) : Exception(message)
@@ -112,7 +112,7 @@ object SyncEngine {
         val ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
         ks.load(null, null)
         val ins = caFile.inputStream().buffered()
-        val factory = java.security.certificateFactory.CertificateFactory.getInstance("X.509")
+        val factory = java.security.cert.CertificateFactory.getInstance("X.509")
         while (true) {
             val cert = try { factory.generateCertificate(ins) } catch (e: java.io.EOFException) { break }
             ks.setCertificateEntry("ca-${ks.aliases().asIterator().asSequence().count()}", cert)
