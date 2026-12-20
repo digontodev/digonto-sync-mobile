@@ -109,7 +109,15 @@ object SyncEngine {
 
     private fun fetchHttpsCa(url: String, caFile: java.io.File, timeoutSec: Int = 6): ByteArray {
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-        tmf.init(caFile)
+        val ks = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
+        ks.load(null, null)
+        val ins = caFile.inputStream().buffered()
+        val factory = java.security.certificateFactory.CertificateFactory.getInstance("X.509")
+        while (true) {
+            val cert = try { factory.generateCertificate(ins) } catch (e: java.io.EOFException) { break }
+            ks.setCertificateEntry("ca-${ks.aliases().asIterator().asSequence().count()}", cert)
+        }
+        tmf.init(ks)
         val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
             ?: throw EngineError("bad CA")
         val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }

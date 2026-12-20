@@ -23,6 +23,23 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      # Bundle the official Syncthing engine (MPL-2.0) as the app's native binary.
+      # It runs as a normal process: libsyncthing.so serve --no-browser --no-restart
+      - name: Download and check Syncthing engine
+        run: |
+          set -euo pipefail
+          VER=$(curl -fsSL https://api.github.com/repos/syncthing/syncthing/releases/latest | grep -oP '"tag_name":\s*"v\K[0-9.]+' | head -1)
+          echo "Syncthing version: $VER"
+          cd /tmp
+          curl -fsSL -o syncthing.tar.gz "https://github.com/syncthing/syncthing/releases/download/v${VER}/syncthing-linux-arm64-v${VER}.tar.gz"
+          curl -fsSL -o syncthing.sha256 "https://github.com/syncthing/syncthing/releases/download/v${VER}/syncthing-linux-arm64-v${VER}.tar.gz.sha256"
+          echo "$(cat syncthing.sha256 | awk '{print $1}')  syncthing.tar.gz" | sha256sum -c -
+          tar xzf syncthing.tar.gz
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp "syncthing-linux-arm64-v${VER}/syncthing" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsyncthing.so"
+          chmod 755 "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsyncthing.so"
+          ls -la "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/"
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 

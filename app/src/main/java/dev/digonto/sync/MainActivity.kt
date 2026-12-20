@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.pause_button).setOnClickListener {
             lifecycleScope.launch {
                 try {
-                    SyncEngine.pause(!paused)
+                    EngineStarter.pause(!paused, this@MainActivity)
                     paused = !paused
                     findViewById<Button>(R.id.pause_button).text =
                         getString(if (paused) R.string.button_resume else R.string.button_pause)
@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.stopped_title)
                 .setMessage(R.string.stopped_text)
                 .setPositiveButton(R.string.button_stop) { _, _ ->
-                    SyncService.stop(this)
+                    EngineStarter.shutdown(this)
                     finish()
                 }
                 .setNegativeButton(android.R.string.cancel, null)
@@ -121,8 +121,8 @@ class MainActivity : AppCompatActivity() {
             LayoutInflater.from(parent.context).inflate(R.layout.item_recent, parent, false)
         )
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val (when, what, path) = items[position]
-            holder.whenT.text = when
+            val (time, what, path) = items[position]
+            holder.whenT.text = time
             holder.what.text = "$what  $path"
         }
         override fun getItemCount() = items.size
