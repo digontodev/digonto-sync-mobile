@@ -122,7 +122,7 @@ class MainActivity : AppCompatActivity() {
             notifyDataSetChanged()
         }
         class VH(v: View) : RecyclerView.ViewHolder(v) {
-            val whenT: TextView = v.findViewById(R.id.when)
+            val whenT: TextView = v.findViewById(R.id.when_text)
             val what: TextView = v.findViewById(R.id.what)
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = VH(
