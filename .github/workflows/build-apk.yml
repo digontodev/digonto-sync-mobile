@@ -32,8 +32,10 @@ jobs:
           echo "Syncthing version: $VER"
           cd /tmp
           curl -fsSL -o syncthing.tar.gz "https://github.com/syncthing/syncthing/releases/download/v${VER}/syncthing-linux-arm64-v${VER}.tar.gz"
-          curl -fsSL -o syncthing.sha256 "https://github.com/syncthing/syncthing/releases/download/v${VER}/syncthing-linux-arm64-v${VER}.tar.gz.sha256"
-          echo "$(cat syncthing.sha256 | awk '{print $1}')  syncthing.tar.gz" | sha256sum -c -
+          # Syncthing ships one signed checksum list per release (sha256sum.txt.asc), not per-file .sha256
+          curl -fsSL -o sha256sum.txt.asc "https://github.com/syncthing/syncthing/releases/download/v${VER}/sha256sum.txt.asc"
+          grep -F "syncthing-linux-arm64-v${VER}.tar.gz" sha256sum.txt.asc | awk '{print $1"  syncthing.tar.gz"}' > expected.sha256
+          sha256sum -c expected.sha256
           tar xzf syncthing.tar.gz
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           cp "syncthing-linux-arm64-v${VER}/syncthing" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsyncthing.so"

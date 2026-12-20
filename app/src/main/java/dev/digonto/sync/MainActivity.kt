@@ -27,6 +27,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // First run: not joined yet -> ask for the home server address.
+        SyncEngine.load(this)
+        if (!SyncEngine.joined()) {
+            startActivity(Intent(this, SetupActivity::class.java))
+            finish()
+            return
+        }
         setContentView(R.layout.activity_main)
 
         findViewById<RecyclerView>(R.id.recent_list).apply {

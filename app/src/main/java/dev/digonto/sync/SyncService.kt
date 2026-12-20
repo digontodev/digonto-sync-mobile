@@ -32,11 +32,11 @@ class SyncService : Service() {
         fun stop(context: Context) {
             stopped = true
             context.stopService(Intent(context, SyncService::class.java))
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(1, NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_sync)
-                .setContentTitle(getString(R.string.notif_title))
-                .setContentText(getString(R.string.notif_stopped))
+                .setContentTitle(context.getString(R.string.notif_title))
+                .setContentText(context.getString(R.string.notif_stopped))
                 .setOngoing(false)
                 .build())
         }
