@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Digonto Sync</string>
+    <string name="channel_sync">Sync</string>
+    <string name="channel_sync_desc">Shows that Digonto Sync is keeping your files up to date.</string>
+    <string name="notif_title">Digonto Sync</string>
+    <string name="notif_text">Keeping your DigontoSync folder up to date.</string>
+    <string name="notif_stopped">Sync stopped. Your files are safe.</string>
+    <string name="start_action">Start</string>
+    <string name="stop_action">Stop</string>
+    <string name="page_setup_title">Connect your phone</string>
+    <string name="page_setup_text">Enter the address of your Digonto home server. At home that is its LAN address like 192.168.2.100. Away, use the VPN address.</string>
+    <string name="server_hint">Home server address (example: 192.168.2.100)</string>
+    <string name="join_button">Connect</string>
+    <string name="joining">Talking to your home server…</string>
+    <string name="page_main_title">Digonto Sync</string>
+    <string name="state_idle">Up to date</string>
+    <string name="state_scanning">Checking files…</string>
+    <string name="state_syncing">Syncing…</string>
+    <string name="state_error">Error</string>
+    <string name="state_disconnected">Engine not running</string>
+    <string name="label_device">This phone</string>
+    <string name="label_server">Home server</string>
+    <string name="label_files">Files</string>
+    <string name="label_bytes">Folder size</string>
+    <string name="label_server_pct">On the server</string>
+    <string name="label_recent">Recent changes</string>
+    <string name="button_pause">Pause</string>
+    <string name="button_resume">Resume</string>
+    <string name="button_rescan">Check files</string>
+    <string name="button_stop">Stop syncing</string>
+    <string name="button_panel">Open Sync panel</string>
+    <string name="stopped_title">Sync is stopped</string>
+    <string name="stopped_text">Your files in the DigontoSync folder stay on this phone and on the server. Starting again picks up where it stopped.</string>
+    <string name="button_start">Start syncing</string>
+    <string name="button_change_server">Use a different server</string>
+    <string name="err_empty_server">Please type the server address first.</string>
+    <string name="err_could_not_join">Could not reach the home server. At home: is it on? Away: is Digonto VPN connected?</string>
+    <string name="progress_join">Connecting…</string>
+    <string name="toast_paused">Sync paused</string>
+    <string name="toast_resumed">Sync resumed</string>
+    <string name="toast_rescan">Checking files…</string>
+    <string name="toast_stopped">Sync stopped</string>
+</resources>

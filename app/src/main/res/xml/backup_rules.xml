@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="file" path="digonto-sync.json"/>
+    <exclude domain="file" path="apikey"/>
+    <exclude domain="file" path="digonto-ca.crt"/>
+</full-backup-content>

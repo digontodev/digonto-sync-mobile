@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="digonto-sync.json"/>
+        <exclude domain="file" path="apikey"/>
+        <exclude domain="file" path="digonto-ca.crt"/>
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="digonto-sync.json"/>
+        <exclude domain="file" path="apikey"/>
+        <exclude domain="file" path="digonto-ca.crt"/>
+    </device-transfer>
+</data-extraction-rules>
