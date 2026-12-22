@@ -1,3 +1,9 @@
+# Moved
+
+The Digonto Sync Android app now lives in **[digontodev/digonto-sync](https://github.com/digontodev/digonto-sync)** (folder `android/`). The APK is part of every Digonto Sync release.
+
+This repo is no longer used.
+
 # Digonto Sync (Android)
 
 Android companion for [Digonto Sync](https://github.com/digontodev/digonto-sync) — the desktop sync engine (Python, `synckit`).
