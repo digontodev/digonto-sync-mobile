@@ -1,9 +1,7 @@
-.gradle/
-build/
-local.properties
-.idea/
-*.iml
+__pycache__/
+*.pyc
 .DS_Store
-captures/
-.externalNativeBuild/
-.cxx/
+packaging/work/
+packaging/out/
+dist/
+build/

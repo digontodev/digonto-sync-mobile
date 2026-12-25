@@ -1,0 +1,29 @@
+name: Tidy old releases
+# Keeps GitHub small: deletes older version releases (v1.2.3 …) and keeps the newest one, every git tag, and all
+# drafts / engine releases (ai-engines, apt …). Runs after each release, once a week, and from the Actions page.
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+  schedule:
+    - cron: "41 3 * * 1"
+permissions:
+  contents: write
+jobs:
+  tidy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete older version releases (tags stay)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/releases?per_page=100" --paginate \
+            -q '.[] | select(.draft == false) | select(.tag_name | test("^v?[0-9]")) | "\(.published_at) \(.id) \(.tag_name)"' \
+            | sort -r > list.txt
+          echo "version releases: $(wc -l < list.txt)"
+          head -n 1 list.txt | sed 's/^/keep: /'
+          tail -n +2 list.txt | while read -r when id tag; do
+            echo "delete: $tag ($when)"
+            gh api -X DELETE "repos/$REPO/releases/$id"
+          done
