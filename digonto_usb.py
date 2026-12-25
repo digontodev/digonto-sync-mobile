@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from PySide6.QtCore import QProcess, QThread, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QSpinBox,
                                QLineEdit, QMainWindow, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 import digonto_ui as ui
@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
 
 APP_NAME = "Digonto USB"
 SLUG = "digonto-usb"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/home", "/usr", "/var", "/efi", "[SWAP]"}
 INK, SOFT, PINK, AMBER = "#2A1241", "#6B5F86", "#FF6F8E", "#FFB05A"
 
@@ -35,7 +35,7 @@ INK, SOFT, PINK, AMBER = "#2A1241", "#6B5F86", "#FF6F8E", "#FFB05A"
 # The file and the device come in as $1 and $2 (never pasted into the script).
 WRITE_SCRIPT = r'''
 set -u
-IMG="$1"; DEV="$2"; SIZE="$3"; CHECK="$4"
+IMG="$1"; DEV="$2"; SIZE="$3"; CHECK="$4"; PERS="${5:-0}"; PLABEL="${6:-persistence}"
 case "$DEV" in /dev/sd?|/dev/mmcblk[0-9]|/dev/nvme[0-9]n[0-9]|/dev/vd?) ;; *) echo "@@ERR bad device"; exit 2 ;; esac
 for p in $(lsblk -lnpo NAME "$DEV" | tail -n +2) "$DEV"; do umount "$p" 2>/dev/null; done
 grep -q "^$DEV" /proc/mounts && { echo "@@ERR still in use"; exit 3; }
@@ -50,7 +50,43 @@ if [ "$CHECK" = 1 ]; then
   if cmp -n "$SIZE" "$IMG" "$DEV" >/dev/null 2>&1; then echo "@@SAME"; else echo "@@DIFFERENT"; exit 5; fi
 fi
 partprobe "$DEV" 2>/dev/null
+if [ "$PERS" -gt 0 ]; then
+  # persistent storage: a Linux partition after the image, where the live system keeps changes
+  echo "@@PERSIST"
+  START=$(( (SIZE + 1048575) / 1048576 * 2048 + 2048 ))
+  if [ "$(dd if="$DEV" bs=512 skip=1 count=1 2>/dev/null | head -c 8)" = "EFI PART" ]; then
+    sgdisk -e "$DEV" >/dev/null 2>&1
+    sgdisk -n 0:$START:+${PERS}M -t 0:8300 -c 0:"$PLABEL" "$DEV" >/dev/null || { echo "@@ERR persistence"; exit 6; }
+  else
+    echo "start=$START, size=$((PERS * 2048)), type=83" | sfdisk --append --no-reread --force "$DEV" >/dev/null 2>&1 \
+      || { echo "@@ERR persistence"; exit 6; }
+  fi
+  partprobe "$DEV" 2>/dev/null; command -v udevadm >/dev/null && udevadm settle; sleep 1
+  B=$(basename "$DEV"); P=""
+  for d in /sys/class/block/$B/$B*; do [ "$(cat "$d/start" 2>/dev/null)" = "$START" ] && P=/dev/$(basename "$d"); done
+  [ -b "$P" ] || { echo "@@ERR persistence"; exit 6; }
+  C=$(mktemp -d)
+  [ "$PLABEL" = persistence ] && echo "/ union" > "$C/persistence.conf"
+  mkfs.ext4 -F -q -L "$PLABEL" -d "$C" "$P" || { rm -rf "$C"; echo "@@ERR persistence"; exit 6; }
+  rm -rf "$C"
+fi
 echo "@@DONE"
+'''
+
+
+# runs as root before a job when asked: Rufus' "check device for bad blocks" (writes and reads the whole stick once)
+BADBLOCKS_SCRIPT = r'''
+BBDEV="@DEV@"
+case "$BBDEV" in /dev/sd?|/dev/mmcblk[0-9]|/dev/vd?) ;; *) echo "@@ERR bad device"; exit 2 ;; esac
+for p in $(lsblk -lnpo NAME "$BBDEV" | tail -n +2) "$BBDEV"; do umount "$p" 2>/dev/null; done
+echo "@@BADBLOCKS"
+BBLOG=$(mktemp)
+badblocks -wsv -b 4096 -c 64 -t random "$BBDEV" 2>&1 | tr '\b\r' '\n\n' | tee "$BBLOG" | grep --line-buffered "% done"
+N=$(grep -o "Pass completed, [0-9]* bad blocks" "$BBLOG" | grep -o "[0-9]*" | head -1)
+rm -f "$BBLOG"
+[ -n "$N" ] || { echo "@@ERR badblocks failed"; exit 10; }
+[ "$N" = 0 ] || { echo "@@ERR bad blocks $N"; exit 10; }
+echo "@@BBOK"
 '''
 
 
@@ -350,6 +386,20 @@ class Main(QMainWindow):
         for name, key in (("FAT32", "fat32"), ("exFAT", "exfat"), ("NTFS", "ntfs"), ("ext4", "ext4")):
             self.fs.addItem(name, key)
         form.addRow(_t("File system"), self.fs)
+        self.pers_box = QWidget()
+        pl = QHBoxLayout(self.pers_box)
+        pl.setContentsMargins(0, 0, 0, 0)
+        self.pers = QSpinBox()
+        self.pers.setRange(0, 0)
+        self.pers.setSuffix(" GB")
+        self.pers.setSpecialValueText(_t("off"))
+        self.pers.setToolTip(_t("Space on the stick where the live system keeps your files and settings"))
+        pl.addWidget(self.pers)
+        self.pers_note = QLabel("")
+        self.pers_note.setStyleSheet(f"color:{SOFT}; font-size:11px;")
+        self.pers_note.setWordWrap(True)
+        pl.addWidget(self.pers_note, 1)
+        form.addRow(_t("Persistent storage"), self.pers_box)
         self.win_box = QWidget()
         wl = QVBoxLayout(self.win_box)
         wl.setContentsMargins(0, 0, 0, 0)
@@ -375,9 +425,15 @@ class Main(QMainWindow):
         opts = QHBoxLayout()
         self.verify = QCheckBox(_t("Check the stick after writing"))
         self.verify.setChecked(True)
+        self.bb = QCheckBox(_t("Check for bad blocks first (slow)"))
+        self.bb.setToolTip(_t("Writes and reads the whole stick once to find broken parts - can take a long time"))
         self.show_all = QCheckBox(_t("Also list USB hard drives"))
         self.show_all.toggled.connect(self.load_drives)
         opts.addWidget(self.verify)
+        opts.addWidget(self.bb)
+        opts.addStretch(1)
+        lay.addLayout(opts)
+        opts = QHBoxLayout()
         opts.addWidget(self.show_all)
         opts.addStretch(1)
         self.sum_btn = QPushButton(_t("SHA-256"))
@@ -415,8 +471,14 @@ class Main(QMainWindow):
         lay.addLayout(btns)
 
         hd = ui.make_header(APP_NAME, _t("Make a start-up USB stick for Linux"), self.icon, self.about)
-        ui.wrap_with_header(self, hd, body)
-        self.resize(720, 660)
+        central = QWidget()                     # one page, no scroll bars: the window grows to fit what it shows
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(hd)
+        cl.addWidget(body, 1)
+        self.setCentralWidget(central)
+        self._body = body
 
         self.load_drives()
         self.watch = QTimer(self)              # sticks plugged in / out show up by themselves
@@ -447,6 +509,8 @@ class Main(QMainWindow):
         for i in range(self.drive.count()):
             if self.drive.itemData(i) == keep:
                 self.drive.setCurrentIndex(i)
+        if hasattr(self, "pers_box"):
+            self._pers_update()
         self._update()
 
     # ------------------------------------------------------------------ image
@@ -473,12 +537,14 @@ class Main(QMainWindow):
         self.info.setText(msg)
         self._show_facts()
         self._update()
+        self._fit()
 
     def _show_facts(self):
         f = getattr(self, "facts", None)
         if self.mode.currentData() != "image":
             return
         win = bool(f and f.get("windows"))
+        self._pers_update(f)
         self.win_box.setVisible(win)
         lab = self._form.labelForField(self.win_box)
         if lab:
@@ -508,11 +574,46 @@ class Main(QMainWindow):
         self.fs.addItem((f["fs"] + " - " + _t("kept as it is")) if f and f["fs"] else _t("from the image"), "")
         self.target.setText(f["target"] or "-" if f else "-")
 
+    def _pers_update(self, f=None):
+        f = f if f is not None else getattr(self, "facts", None)
+        linux = bool(f) and not f.get("windows") and self.mode.currentData() == "image" and bool(f.get("table"))
+        self.pers_box.setVisible(linux)
+        lab = self._form.labelForField(self.pers_box)
+        if lab:
+            lab.setVisible(linux)
+        if not linux:
+            self.pers.setValue(0)
+            return
+        d = self.drive.currentData()
+        free = int(((d[1] if d else 0) - self.img_size) / 1e9) - 1
+        self.pers.setRange(0, max(0, free))
+        name = (f.get("label") or "").lower()
+        if "ubuntu" in name or "mint" in name or "pop" in name:
+            self.pers_note.setText(_t("Start the stick with the word \"persistent\" added to the start line."))
+        elif "digonto" in name:
+            self.pers_note.setText(_t("Digonto OS uses it by itself: your files and settings stay on the stick."))
+        else:
+            self.pers_note.setText(_t("Start the stick with the word \"persistence\" added to the start line."))
+
     def _scheme_changed(self, *_):
         if self.scheme.currentData() == "bios":
             self.target.setText("BIOS + UEFI")
         elif self.scheme.currentData() == "gpt":
             self.target.setText("UEFI")
+
+    def _fit(self):
+        """the window is always big enough for everything in it (no scroll bars, nothing cut off)"""
+        QTimer.singleShot(0, self._fit_now)
+
+    def _fit_now(self):
+        self.centralWidget().layout().activate()
+        hint = self.centralWidget().sizeHint()
+        mb = self.menuBar().sizeHint().height() if self.menuBar() and self.menuBar().isVisible() else 0
+        w = max(700, hint.width())
+        h = hint.height() + mb
+        self.setMinimumSize(w, h)
+        if self.height() < h or self.width() < w or self.height() > h + 40:
+            self.resize(max(self.width(), w), h)
 
     def _mode_changed(self, *_):
         img = self.mode.currentData() == "image"
@@ -522,6 +623,10 @@ class Main(QMainWindow):
         self.info.setVisible(img)
         self.verify.setVisible(img)
         if not img:
+            self.pers_box.setVisible(False)
+            lab2 = self._form.labelForField(self.pers_box)
+            if lab2:
+                lab2.setVisible(False)
             self.win_box.setVisible(False)
             lab = self._form.labelForField(self.win_box)
             if lab:
@@ -544,6 +649,7 @@ class Main(QMainWindow):
             self.fs.setCurrentIndex(1)
             self.target.setText(_t("Normal drive, not for starting a computer"))
         self._update()
+        self._fit()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -618,8 +724,18 @@ class Main(QMainWindow):
         self.bar.setValue(0)
         self.status.setText(_t("Asking for your password ..."))
         self._update()
-        self.proc.start("pkexec", ["/bin/sh", "-c", WRITE_SCRIPT, "digonto-usb", img, dev, str(self.img_size),
-                                   "1" if self.verify.isChecked() else "0"])
+        f = getattr(self, "facts", None) or {}
+        pers = self.pers.value() * 1000 if self.pers_box.isVisible() else 0
+        nm = (f.get("label") or "").lower()
+        plabel = "writable" if ("ubuntu" in nm or "mint" in nm or "pop" in nm) else "persistence"
+        self.proc.start("pkexec", ["/bin/bash", "-c", self._with_bb(WRITE_SCRIPT, dev), "digonto-usb", img, dev,
+                                   str(self.img_size), "1" if self.verify.isChecked() else "0", str(pers), plabel])
+
+    def _with_bb(self, script, dev):
+        """the bad block check in front of the job (same password prompt)"""
+        if not self.bb.isChecked() or not re.fullmatch(r"/dev/(sd[a-z]|mmcblk[0-9]|vd[a-z])", dev):
+            return script
+        return BADBLOCKS_SCRIPT.replace("@DEV@", dev) + "\n" + script
 
     def _format(self, dev):
         if not shutil_which("pkexec"):
@@ -670,7 +786,8 @@ class Main(QMainWindow):
         self.bar.setValue(0)
         self.status.setText(_t("Asking for your password ..."))
         self._update()
-        self.proc.start("pkexec", ["/bin/bash", "-c", script, "digonto-usb"] + args)
+        dev = next((a for a in args if a.startswith("/dev/")), "")
+        self.proc.start("pkexec", ["/bin/bash", "-c", self._with_bb(script, dev), "digonto-usb"] + args)
 
     def _read(self):
         self._buf += bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
@@ -679,6 +796,25 @@ class Main(QMainWindow):
         for line in parts:
             line = line.strip()
             if not line:
+                continue
+            if line == "@@BADBLOCKS":
+                self._phase = "bb"
+                self.bar.setRange(0, 100)
+                self.status.setText(_t("Checking for bad blocks - this takes a while ..."))
+                continue
+            if line == "@@BBOK":
+                self.status.setText(_t("No bad blocks found"))
+                continue
+            if self._phase == "bb" and "% done" in line:
+                m = re.search(r"(\d+(?:\.\d+)?)% done", line)
+                if m:
+                    v = float(m.group(1)) / 2
+                    self.bar.setValue(int(v + (50 if "Reading" in line else 0)))     # write pass, then read pass
+                continue
+            if line == "@@PERSIST":
+                self._phase = "persist"
+                self.bar.setRange(0, 0)
+                self.status.setText(_t("Making the persistent storage ..."))
                 continue
             if line == "@@WRITE":
                 self._phase = "write" if self.mode.currentData() == "image" else "format"
@@ -743,9 +879,13 @@ class Main(QMainWindow):
                    "@@ERR still in use": _t("The stick is still in use. Close the files and windows that use it and try again."),
                    "@@ERR not windows": _t("This image has no Windows installer files (sources/install.wim)."),
                    "@@ERR wimtools missing": _t("A helper is missing. Install it with: sudo apt install wimtools"),
+                   "@@ERR persistence": _t("The persistent storage could not be made. The stick still works without it."),
+                   "@@ERR badblocks failed": _t("The bad block check could not run."),
                    "@@ERR grub missing": _t("A helper for old PCs is missing. Install it with: sudo apt install grub-pc-bin"),
                    "@@ERR bios boot": _t("The start-up code for old PCs could not be written. Choose GPT (new PCs only) or try another stick.")}
             msg = why.get(res, _t("Writing failed. Try another USB port or another stick."))
+            if res and res.startswith("@@ERR bad blocks"):
+                msg = _t("This stick has broken parts") + f" ({res.split()[-1]} " + _t("bad blocks") + "). " + _t("Use another stick.")
             self.status.setText(_t("Failed"))
             QMessageBox.warning(self, APP_NAME, msg)
         self.load_drives()
