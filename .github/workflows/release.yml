@@ -1,0 +1,111 @@
+# Builds the standalone installers of this program on GitHub's own computers and puts them on the Releases page.
+#   Linux  .deb  (Ubuntu / Debian, 64-bit: -linux.deb Intel/AMD, -linux-arm64.deb ARM)
+# Start it: on the Actions page press \"Run workflow\" and tick \"Publish\" (or push a tag like v1.2.3).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Put the installers on the Releases page (version from digonto-app.json)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04      # the Qt libraries need Ubuntu 24.04 / Debian 13 or newer
+          - os: ubuntu-24.04-arm  # ARM Linux (Digonto OS on Apple silicon in UTM, ARM PCs, Raspberry Pi 5)
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src/digonto-usb
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Icons from digonto-brand (the source of every Digonto logo)
+        shell: bash
+        env:
+          BRAND_TOKEN: ${{ secrets.BRAND_TOKEN }}
+        run: bash src/digonto-usb/tools/sync-brand.sh
+      - name: Libraries (exact versions, SHA-256 checked)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          REQ=src/digonto-usb/requirements.txt
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$RUNNER_ARCH" = "X64" ] && [ -f src/digonto-usb/requirements-macos-intel.txt ]; then REQ=src/digonto-usb/requirements-macos-intel.txt; fi
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$RUNNER_ARCH" = "ARM64" ] && [ -f src/digonto-usb/requirements-windows-arm64.txt ]; then REQ=src/digonto-usb/requirements-windows-arm64.txt; fi
+          python -m pip install --require-hashes -r "$REQ"
+          # helpers that exist only as Intel/AMD files (e.g. ffmpeg.exe): Windows 11 on ARM runs them through its built-in emulation
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$RUNNER_ARCH" = "ARM64" ] && [ -f src/digonto-usb/requirements-windows-arm64-x64helpers.txt ]; then
+            SP=$(python -c "import sysconfig;print(sysconfig.get_paths()['purelib'])")
+            python -m pip install --require-hashes --no-deps --only-binary=:all: --platform win_amd64 --upgrade --target "$SP" -r src/digonto-usb/requirements-windows-arm64-x64helpers.txt
+          fi
+          python -m pip install pyinstaller==6.22.3
+          if [ "$RUNNER_OS" = "macOS" ]; then python -m pip install "dmgbuild>=1.6,<2"; fi   # the Mac disk window with its background
+      - name: NSIS (makes the Windows setup .exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build
+        shell: bash
+        run: python src/digonto-usb/packaging/build.py --root src --apps digonto-usb --out dist
+      - name: Fixed names (stable download links for digonto.dev)
+        shell: bash
+        run: |
+          N="${{ github.event.repository.name }}"
+          for f in dist/*; do
+            case "$f" in
+              *.exe) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-windows-arm64.exe"; else mv "$f" "dist/$N-windows.exe"; fi ;;
+              *.dmg) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-macos-mchip.dmg"; else mv "$f" "dist/$N-macos-intel.dmg"; fi ;;
+              *.deb) if [ "$RUNNER_ARCH" = "ARM64" ]; then mv "$f" "dist/$N-linux-arm64.deb"; else mv "$f" "dist/$N-linux.deb"; fi ;;
+            esac
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v5
+        with:
+          name: digonto-usb-${{ matrix.os }}
+          path: dist/*
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || inputs.publish
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else echo "tag=v$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["version"])')" >> "$GITHUB_OUTPUT"; fi
+          echo "name=$(python3 -c 'import json;print(json.load(open("digonto-app.json"))["name"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Put the installers on the Releases page
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          name: ${{ steps.v.outputs.name }} ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Built into DigontoOS - installed and updated with apt (digonto-os-update). Not for Windows or macOS.
+            - `-linux.deb` (Intel/AMD), `-linux-arm64.deb` (ARM)
+          files: dist/*
+
+  tidy:
+    needs: release
+    uses: ./.github/workflows/tidy.yml
+    permissions:
+      contents: write

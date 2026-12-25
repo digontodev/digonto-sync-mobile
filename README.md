@@ -1,36 +1,12 @@
-# Moved
+# Digonto USB
 
-The Digonto Sync Android app now lives in **[digontodev/digonto-sync](https://github.com/digontodev/digonto-sync)** (folder `android/`). The APK is part of every Digonto Sync release.
+Make a start-up (boot) USB stick from a Linux image, like Rufus. Linux only for now.
 
-This repo is no longer used.
+1. Plug in the USB stick and pick it.
+2. Pick the image (`.iso` / `.img`): Digonto OS, Debian, Ubuntu, Mint, Fedora ...
+3. Press **START** and type your password.
 
-# Digonto Sync (Android)
+The image is copied 1:1 onto the stick (like balenaEtcher or `dd`) and read back to check it.
+Only USB / removable drives are listed, never the disk your system runs from. Nothing goes online.
 
-Android companion for [Digonto Sync](https://github.com/digontodev/digonto-sync) — the desktop sync engine (Python, `synckit`).
-This app mirrors the desktop sync behavior so a Digonto account syncs to Android devices too.
-
-## Status
-
-Early skeleton (v0.1.0). The Kotlin sync engine (`SyncEngine.kt`) mirrors the protocol of the desktop
-`synckit/core.py`: same REST endpoints, same auth flow, same device registration.
-
-## Build
-
-- **GitHub Actions**: push to `main` and the `Build APK` workflow produces a debug APK you can
-  download from the run's Artifacts.
-- **Android Studio**: open this folder, let Gradle sync, run on a device/emulator.
-
-## Layout
-
-| Path | What |
-|---|---|
-| `app/src/main/java/dev/digonto/sync/SyncEngine.kt` | Sync protocol client (mirrors `synckit/core.py`) |
-| `app/src/main/java/dev/digonto/sync/SyncService.kt` | Foreground service that runs sync on a schedule |
-| `app/src/main/java/dev/digonto/sync/MainActivity.kt` | Status screen + recent changes list |
-| `app/src/main/java/dev/digonto/sync/SetupActivity.kt` | First-run: server URL + sign-in |
-
-## Notes
-
-- minSdk 26 (Android 8.0), targetSdk 34, no third-party dependencies — plain OkHttp-free
-  `HttpURLConnection` so the build has zero network surprises.
-- Credentials are stored in the app's private storage; the server URL is configurable on first run.
+Windows images are not supported (they need a different way of writing).

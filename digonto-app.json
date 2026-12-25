@@ -1,0 +1,37 @@
+{
+  "slug": "digonto-usb",
+  "name": "Digonto USB",
+  "version": "1.0.0",
+  "comment": "Make a start-up (boot) USB stick from a Linux image, like Rufus",
+  "entry": "digonto_usb.py",
+  "files": [
+    "digonto_usb.py",
+    "digonto_ui.py",
+    "digonto_frame.py",
+    "digonto_i18n.py",
+    "assets",
+    "requirements.txt",
+    "README.txt"
+  ],
+  "requirements": "requirements.txt",
+  "check": "import PySide6.QtWidgets",
+  "needs_tk": false,
+  "apt": [
+    "libxcb-cursor0",
+    "pkexec",
+    "util-linux",
+    "parted",
+    "dosfstools",
+    "exfatprogs",
+    "ntfs-3g",
+    "e2fsprogs"
+  ],
+  "categories": "System;Utility;",
+  "keywords": "usb;boot;bootable;iso;rufus;etcher;live;stick;installer;flash;",
+  "wm_class": "digonto-usb",
+  "mime": [
+    "application/x-iso9660-image",
+    "application/x-cd-image",
+    "application/x-raw-disk-image"
+  ]
+}
