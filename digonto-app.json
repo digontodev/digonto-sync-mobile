@@ -1,7 +1,7 @@
 {
   "slug": "digonto-usb",
   "name": "Digonto USB",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "comment": "Make a start-up (boot) USB stick from a Linux image, like Rufus",
   "entry": "digonto_usb.py",
   "files": [
@@ -26,7 +26,8 @@
     "ntfs-3g",
     "e2fsprogs",
     "wimtools",
-    "rsync"
+    "rsync",
+    "grub-pc-bin"
   ],
   "categories": "System;Utility;",
   "keywords": "usb;boot;bootable;iso;rufus;etcher;live;stick;installer;flash;",

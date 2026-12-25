@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
 
 APP_NAME = "Digonto USB"
 SLUG = "digonto-usb"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/home", "/usr", "/var", "/efi", "[SWAP]"}
 INK, SOFT, PINK, AMBER = "#2A1241", "#6B5F86", "#FF6F8E", "#FFB05A"
 
@@ -86,9 +86,10 @@ echo "@@DONE"
 # one FAT32 partition, the ISO's files copied onto it, install.wim over 4 GB split into install.swm parts
 WINDOWS_SCRIPT = r"""
 set -u -o pipefail
-IMG="$1"; DEV="$2"; TABLE="$3"; LABEL="$4"
+IMG="$1"; DEV="$2"; TABLE="$3"; LABEL="$4"; BIOS="${5:-0}"; UNATTEND="${6:--}"
 case "$DEV" in /dev/sd?|/dev/mmcblk[0-9]|/dev/vd?) ;; *) echo "@@ERR bad device"; exit 2 ;; esac
 command -v wimlib-imagex >/dev/null || { echo "@@ERR wimtools missing"; exit 6; }
+if [ "$BIOS" = 1 ]; then [ -d /usr/lib/grub/i386-pc ] || { echo "@@ERR grub missing"; exit 6; }; fi
 for p in $(lsblk -lnpo NAME "$DEV" | tail -n +2) "$DEV"; do umount "$p" 2>/dev/null; done
 grep -q "^$DEV" /proc/mounts && { echo "@@ERR still in use"; exit 3; }
 W=$(mktemp -d /tmp/digonto-usb.XXXXXX); ISO="$W/iso"; USB="$W/usb"; mkdir -p "$ISO" "$USB"
@@ -119,10 +120,46 @@ if [ -e "$ISO/sources/install.wim" ]; then
     cp "$ISO/sources/install.wim" "$USB/sources/install.wim" || { echo "@@ERR copy failed"; exit 8; }
   fi
 fi
+if [ "$UNATTEND" != "-" ] && [ -f "$UNATTEND" ]; then
+  cp "$UNATTEND" "$USB/autounattend.xml" || { echo "@@ERR copy failed"; exit 8; }
+fi
+if [ "$BIOS" = 1 ]; then
+  # old PCs (BIOS): GRUB in the stick's boot sector starts the Windows boot manager (like WoeUSB)
+  echo "@@BIOS"
+  grub-install --target=i386-pc --boot-directory="$USB/boot" --force --no-floppy "$DEV" >/dev/null 2>&1 \
+    || grub-install --target=i386-pc --boot-directory="$USB/boot" --force "$DEV" || { echo "@@ERR bios boot"; exit 9; }
+  mkdir -p "$USB/boot/grub"
+  printf 'set timeout=0\ninsmod part_msdos\ninsmod fat\ninsmod ntldr\nntldr /bootmgr\nboot\n' > "$USB/boot/grub/grub.cfg"
+fi
 echo "@@SYNC"
 sync
 echo "@@DONE"
 """
+
+
+def unattend_xml(arch="amd64", tpm=True, local=True, privacy=True):
+    """autounattend.xml like Rufus writes: Windows 11 on PCs without TPM 2.0 / Secure Boot / 4 GB RAM,
+    a local account without internet, and "no" to the data collection questions"""
+    ns = 'xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State"'
+    comp = (f'<component name="{{}}" processorArchitecture="{arch}" publicKeyToken="31bf3856ad364e35" '
+            f'language="neutral" versionScope="nonSxS" {ns}>')
+    out = ['<?xml version="1.0" encoding="utf-8"?>', '<unattend xmlns="urn:schemas-microsoft-com:unattend">']
+    if tpm:
+        cmds = [f"reg add HKLM\\SYSTEM\\Setup\\LabConfig /v {k} /t REG_DWORD /d 1 /f"
+                for k in ("BypassTPMCheck", "BypassSecureBootCheck", "BypassRAMCheck")]
+        out += ['  <settings pass="windowsPE">', "    " + comp.format("Microsoft-Windows-Setup"), "      <RunSynchronous>"]
+        for i, c in enumerate(cmds, 1):
+            out.append(f'        <RunSynchronousCommand wcm:action="add"><Order>{i}</Order><Path>{c}</Path></RunSynchronousCommand>')
+        out += ["      </RunSynchronous>", "    </component>", "  </settings>"]
+    if local:
+        out += ['  <settings pass="specialize">', "    " + comp.format("Microsoft-Windows-Deployment"), "      <RunSynchronous>",
+                '        <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>',
+                "      </RunSynchronous>", "    </component>", "  </settings>"]
+    if privacy:
+        out += ['  <settings pass="oobeSystem">', "    " + comp.format("Microsoft-Windows-Shell-Setup"),
+                "      <OOBE><ProtectYourPC>3</ProtectYourPC></OOBE>", "    </component>", "  </settings>"]
+    out.append("</unattend>")
+    return "\n".join(out) + "\n"
 
 
 def _iso_root_names(path, head):
@@ -313,6 +350,17 @@ class Main(QMainWindow):
         for name, key in (("FAT32", "fat32"), ("exFAT", "exfat"), ("NTFS", "ntfs"), ("ext4", "ext4")):
             self.fs.addItem(name, key)
         form.addRow(_t("File system"), self.fs)
+        self.win_box = QWidget()
+        wl = QVBoxLayout(self.win_box)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(4)
+        self.w_tpm = QCheckBox(_t("Remove the need for TPM 2.0, Secure Boot and 4 GB RAM (older PCs)"))
+        self.w_local = QCheckBox(_t("Allow a local account (no Microsoft account, no internet needed)"))
+        self.w_priv = QCheckBox(_t("Answer the data collection questions with \"no\""))
+        for c in (self.w_tpm, self.w_local, self.w_priv):
+            c.setChecked(True)
+            wl.addWidget(c)
+        form.addRow(_t("Windows options"), self.win_box)
         self.label = QLineEdit("DIGONTO")
         self.label.setMaxLength(16)
         form.addRow(_t("Volume label"), self.label)
@@ -368,7 +416,7 @@ class Main(QMainWindow):
 
         hd = ui.make_header(APP_NAME, _t("Make a start-up USB stick for Linux"), self.icon, self.about)
         ui.wrap_with_header(self, hd, body)
-        self.resize(680, 600)
+        self.resize(720, 660)
 
         self.load_drives()
         self.watch = QTimer(self)              # sticks plugged in / out show up by themselves
@@ -419,7 +467,7 @@ class Main(QMainWindow):
         if f["label"]:
             msg += f"   ({f['label']})"
         if f["windows"]:
-            msg += "\n" + _t("Windows image: its files are copied to a FAT32 stick that starts on UEFI PCs. A big install.wim is split automatically.")
+            msg += "\n" + _t("Windows image: its files are copied to a FAT32 stick. A big install.wim (over 4 GB) is split automatically.")
         elif not looks_bootable(p):
             msg += "\n" + _t("Note: this image has no USB start-up mark, so it may not start from a stick.")
         self.info.setText(msg)
@@ -430,16 +478,25 @@ class Main(QMainWindow):
         f = getattr(self, "facts", None)
         if self.mode.currentData() != "image":
             return
-        if f and f.get("windows"):
-            keep = self.scheme.currentData() if self.scheme.isEnabled() else "gpt"
-            self.scheme.clear()
-            self.scheme.addItem(_t("GPT (UEFI - all PCs from about 2012)"), "gpt")
-            self.scheme.addItem(_t("MBR (UEFI, also older UEFI PCs)"), "msdos")
-            self.scheme.setCurrentIndex(1 if keep == "msdos" else 0)
+        win = bool(f and f.get("windows"))
+        self.win_box.setVisible(win)
+        lab = self._form.labelForField(self.win_box)
+        if lab:
+            lab.setVisible(win)
+        if win:
+            if self.scheme.count() != 2 or self.scheme.itemData(0) != "bios":
+                self.scheme.blockSignals(True)
+                self.scheme.clear()
+                self.scheme.addItem(_t("MBR - old and new PCs (BIOS + UEFI)"), "bios")
+                self.scheme.addItem(_t("GPT - new PCs only (UEFI)"), "gpt")
+                self.scheme.blockSignals(False)
+                if not getattr(self, "_scheme_hooked", False):
+                    self.scheme.currentIndexChanged.connect(self._scheme_changed)
+                    self._scheme_hooked = True
             self.scheme.setEnabled(True)
             self.fs.clear()
             self.fs.addItem("FAT32", "fat32")
-            self.target.setText("UEFI")
+            self._scheme_changed()
             self.verify.setVisible(False)
             return
         self.scheme.setEnabled(False)
@@ -451,6 +508,12 @@ class Main(QMainWindow):
         self.fs.addItem((f["fs"] + " - " + _t("kept as it is")) if f and f["fs"] else _t("from the image"), "")
         self.target.setText(f["target"] or "-" if f else "-")
 
+    def _scheme_changed(self, *_):
+        if self.scheme.currentData() == "bios":
+            self.target.setText("BIOS + UEFI")
+        elif self.scheme.currentData() == "gpt":
+            self.target.setText("UEFI")
+
     def _mode_changed(self, *_):
         img = self.mode.currentData() == "image"
         self.img_row.setVisible(img)
@@ -458,6 +521,11 @@ class Main(QMainWindow):
             self._img_label.setVisible(img)
         self.info.setVisible(img)
         self.verify.setVisible(img)
+        if not img:
+            self.win_box.setVisible(False)
+            lab = self._form.labelForField(self.win_box)
+            if lab:
+                lab.setVisible(False)
         self.sum_btn.setVisible(img)
         for w in (self.label, self._form.labelForField(self.label)):
             w.setVisible(not img)
@@ -578,7 +646,18 @@ class Main(QMainWindow):
             return
         label = (self.facts.get("label") or "WINSTICK")[:11]
         label = re.sub(r"[^A-Za-z0-9_-]", "", label) or "WINSTICK"
-        self._start_proc(WINDOWS_SCRIPT, [img, dev, self.scheme.currentData() or "gpt", label])
+        scheme = self.scheme.currentData() or "bios"
+        table, bios = ("msdos", "1") if scheme == "bios" else ("gpt", "0")
+        un = "-"
+        if self.w_tpm.isChecked() or self.w_local.isChecked() or self.w_priv.isChecked():
+            lab = (self.facts.get("label") or "").upper()
+            arch = "arm64" if "A64" in lab or "ARM64" in lab else "amd64"
+            import tempfile
+            fd, un = tempfile.mkstemp(prefix="digonto-usb-", suffix=".xml")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(unattend_xml(arch, self.w_tpm.isChecked(), self.w_local.isChecked(), self.w_priv.isChecked()))
+            os.chmod(un, 0o644)
+        self._start_proc(WINDOWS_SCRIPT, [img, dev, table, label, bios, un])
 
     def _start_proc(self, script, args):
         self.proc = QProcess(self)
@@ -612,6 +691,10 @@ class Main(QMainWindow):
                 self._phase = "split"
                 self.bar.setValue(0)
                 self.status.setText(_t("Splitting the big install.wim (over 4 GB) ..."))
+            elif line == "@@BIOS":
+                self._phase = "bios"
+                self.bar.setRange(0, 0)
+                self.status.setText(_t("Making the stick start on old PCs (BIOS) ..."))
             elif line == "@@SYNC":
                 self._phase = "sync"
                 self.bar.setRange(0, 0)
@@ -647,7 +730,7 @@ class Main(QMainWindow):
             self.bar.setValue(100)
             self.status.setText(_t("Done - the USB stick is ready"))
             if self.mode.currentData() == "image" and getattr(self, "facts", {}).get("windows"):
-                QMessageBox.information(self, APP_NAME, _t("Done. Start the PC from the stick in UEFI mode to install Windows."))
+                QMessageBox.information(self, APP_NAME, _t("Done. Start the PC from the stick to install Windows."))
             elif self.mode.currentData() == "image":
                 QMessageBox.information(self, APP_NAME, _t("Done. You can take out the USB stick and start a computer from it."))
             else:
@@ -659,7 +742,9 @@ class Main(QMainWindow):
             why = {"@@DIFFERENT": _t("The check found differences - the stick may be faulty. Try another stick."),
                    "@@ERR still in use": _t("The stick is still in use. Close the files and windows that use it and try again."),
                    "@@ERR not windows": _t("This image has no Windows installer files (sources/install.wim)."),
-                   "@@ERR wimtools missing": _t("A helper is missing. Install it with: sudo apt install wimtools")}
+                   "@@ERR wimtools missing": _t("A helper is missing. Install it with: sudo apt install wimtools"),
+                   "@@ERR grub missing": _t("A helper for old PCs is missing. Install it with: sudo apt install grub-pc-bin"),
+                   "@@ERR bios boot": _t("The start-up code for old PCs could not be written. Choose GPT (new PCs only) or try another stick.")}
             msg = why.get(res, _t("Writing failed. Try another USB port or another stick."))
             self.status.setText(_t("Failed"))
             QMessageBox.warning(self, APP_NAME, msg)
