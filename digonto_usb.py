@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
 
 APP_NAME = "Digonto USB"
 SLUG = "digonto-usb"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/home", "/usr", "/var", "/efi", "[SWAP]"}
 INK, SOFT, PINK, AMBER = "#2A1241", "#6B5F86", "#FF6F8E", "#FFB05A"
 
@@ -82,6 +82,73 @@ echo "@@DONE"
 """
 
 
+# runs as root: a Windows installer stick, the way Rufus / WoeUSB make it for UEFI PCs:
+# one FAT32 partition, the ISO's files copied onto it, install.wim over 4 GB split into install.swm parts
+WINDOWS_SCRIPT = r"""
+set -u -o pipefail
+IMG="$1"; DEV="$2"; TABLE="$3"; LABEL="$4"
+case "$DEV" in /dev/sd?|/dev/mmcblk[0-9]|/dev/vd?) ;; *) echo "@@ERR bad device"; exit 2 ;; esac
+command -v wimlib-imagex >/dev/null || { echo "@@ERR wimtools missing"; exit 6; }
+for p in $(lsblk -lnpo NAME "$DEV" | tail -n +2) "$DEV"; do umount "$p" 2>/dev/null; done
+grep -q "^$DEV" /proc/mounts && { echo "@@ERR still in use"; exit 3; }
+W=$(mktemp -d /tmp/digonto-usb.XXXXXX); ISO="$W/iso"; USB="$W/usb"; mkdir -p "$ISO" "$USB"
+cleanup() { umount "$USB" 2>/dev/null; umount "$ISO" 2>/dev/null; rmdir "$USB" "$ISO" "$W" 2>/dev/null; }
+trap cleanup EXIT
+mount -o loop,ro "$IMG" "$ISO" || { echo "@@ERR cannot open image"; exit 4; }
+[ -e "$ISO/sources/install.wim" ] || [ -e "$ISO/sources/install.esd" ] || { echo "@@ERR not windows"; exit 7; }
+echo "@@WRITE"
+wipefs -a "$DEV" >/dev/null 2>&1
+parted -s "$DEV" mklabel "$TABLE" || { echo "@@ERR partition table"; exit 4; }
+if [ "$TABLE" = gpt ]; then
+  parted -s -a optimal "$DEV" mkpart WINSTICK fat32 1MiB 100% && parted -s "$DEV" set 1 msftdata on
+else
+  parted -s -a optimal "$DEV" mkpart primary fat32 1MiB 100% && parted -s "$DEV" set 1 boot on
+fi || { echo "@@ERR partition"; exit 4; }
+partprobe "$DEV" 2>/dev/null; command -v udevadm >/dev/null && udevadm settle; sleep 1
+P=$(lsblk -lnpo NAME "$DEV" | sed -n 2p)
+[ -b "$P" ] || { echo "@@ERR no partition"; exit 4; }
+mkfs.vfat -F 32 -n "$(echo "$LABEL" | cut -c1-11 | tr a-z A-Z)" "$P" >/dev/null || { echo "@@ERR format"; exit 5; }
+mount "$P" "$USB" || { echo "@@ERR cannot open stick"; exit 5; }
+echo "@@COPY"
+rsync -r --no-inc-recursive --info=progress2 --exclude=/sources/install.wim "$ISO/" "$USB/" | tr '\r' '\n' || { echo "@@ERR copy failed"; exit 8; }
+if [ -e "$ISO/sources/install.wim" ]; then
+  if [ "$(stat -c %s "$ISO/sources/install.wim")" -gt 4000000000 ]; then
+    echo "@@SPLIT"
+    wimlib-imagex split "$ISO/sources/install.wim" "$USB/sources/install.swm" 3800 | tr '\r' '\n' || { echo "@@ERR split failed"; exit 8; }
+  else
+    cp "$ISO/sources/install.wim" "$USB/sources/install.wim" || { echo "@@ERR copy failed"; exit 8; }
+  fi
+fi
+echo "@@SYNC"
+sync
+echo "@@DONE"
+"""
+
+
+def _iso_root_names(path, head):
+    """names in the ISO 9660 root folder (upper case, no ;1) - enough to see a Windows installer"""
+    try:
+        rec = head[0x8000 + 156:0x8000 + 156 + 34]
+        lba = int.from_bytes(rec[2:6], "little")
+        size = min(int.from_bytes(rec[10:14], "little"), 1 << 20)
+        with open(path, "rb") as fh:
+            fh.seek(lba * 2048)
+            data = fh.read(size)
+        out, i = set(), 0
+        while i < len(data):
+            n = data[i]
+            if n == 0:
+                i = (i // 2048 + 1) * 2048
+                continue
+            ln = data[i + 32]
+            name = data[i + 33:i + 33 + ln].decode("ascii", "replace").upper().split(";")[0].rstrip(".")
+            out.add(name)
+            i += n
+        return out
+    except Exception:
+        return set()
+
+
 def image_facts(path):
     """what Rufus shows for an image: name, partition scheme, target system, file system, Windows or not"""
     f = dict(label="", table="", target="", fs="", windows=False, ok=True)
@@ -102,9 +169,12 @@ def image_facts(path):
     uefi = gpt or 0xEF in parts or 0xEE in parts
     f["table"] = "GPT + MBR" if gpt and mbr and parts and parts[0] != 0xEE else "GPT" if gpt else "MBR" if mbr else ""
     f["target"] = " + ".join(x for x, y in (("BIOS", bios), ("UEFI", uefi)) if y)
-    lab = f["label"].upper()
-    if iso and not mbr and (lab.startswith(("CCCOMA", "CPBA", "CENA", "ESD-ISO", "J_CCSA", "GRMC")) or "WIN" in lab):
-        f["windows"] = True
+    if iso and not mbr:
+        names = _iso_root_names(path, head)
+        lab = f["label"].upper()
+        if ("SOURCES" in names and ("BOOTMGR" in names or "EFI" in names)) or lab.startswith(("CCCOMA", "CPBA", "CENA", "ESD-ISO")):
+            f["windows"] = True
+            f["target"] = "UEFI"
     if not iso and not f["fs"]:
         f["fs"] = "disk image"
     return f
@@ -349,7 +419,7 @@ class Main(QMainWindow):
         if f["label"]:
             msg += f"   ({f['label']})"
         if f["windows"]:
-            msg += "\n" + _t("This is a Windows image. Digonto USB makes Linux sticks only - for Windows use Rufus or WoeUSB.")
+            msg += "\n" + _t("Windows image: its files are copied to a FAT32 stick that starts on UEFI PCs. A big install.wim is split automatically.")
         elif not looks_bootable(p):
             msg += "\n" + _t("Note: this image has no USB start-up mark, so it may not start from a stick.")
         self.info.setText(msg)
@@ -360,6 +430,20 @@ class Main(QMainWindow):
         f = getattr(self, "facts", None)
         if self.mode.currentData() != "image":
             return
+        if f and f.get("windows"):
+            keep = self.scheme.currentData() if self.scheme.isEnabled() else "gpt"
+            self.scheme.clear()
+            self.scheme.addItem(_t("GPT (UEFI - all PCs from about 2012)"), "gpt")
+            self.scheme.addItem(_t("MBR (UEFI, also older UEFI PCs)"), "msdos")
+            self.scheme.setCurrentIndex(1 if keep == "msdos" else 0)
+            self.scheme.setEnabled(True)
+            self.fs.clear()
+            self.fs.addItem("FAT32", "fat32")
+            self.target.setText("UEFI")
+            self.verify.setVisible(False)
+            return
+        self.scheme.setEnabled(False)
+        self.verify.setVisible(True)
         # the image is copied as it is: its own partition scheme and file system come with it
         self.scheme.clear()
         self.scheme.addItem(f["table"] or _t("from the image") if f else _t("from the image"), "")
@@ -433,8 +517,7 @@ class Main(QMainWindow):
         busy = bool(self.proc or self.hash_job)
         need_img = self.mode.currentData() == "image"
         ok = bool(self.drive.currentData()) and (bool(self.path.text()) or not need_img) and not busy
-        if need_img and getattr(self, "facts", None) and self.facts.get("windows"):
-            ok = False
+
         self.start.setEnabled(ok)
         self.drive.setEnabled(not busy)
         self.sum_btn.setEnabled(bool(self.path.text()) and not busy)
@@ -445,6 +528,8 @@ class Main(QMainWindow):
         img = self.path.text()
         if self.mode.currentData() == "format":
             return self._format(dev)
+        if getattr(self, "facts", None) and self.facts.get("windows"):
+            return self._windows(dev, img, dsize)
         if self.img_size > dsize:
             QMessageBox.warning(self, APP_NAME, _t("This image is bigger than the USB stick. Use a bigger stick."))
             return
@@ -480,6 +565,21 @@ class Main(QMainWindow):
         self._start_proc(FORMAT_SCRIPT, [dev, self.scheme.currentData(), self.fs.currentData(), label])
         self.bar.setRange(0, 0)
 
+    def _windows(self, dev, img, dsize):
+        if self.img_size > dsize:
+            QMessageBox.warning(self, APP_NAME, _t("This image is bigger than the USB stick. Use a bigger stick."))
+            return
+        if not shutil_which("pkexec"):
+            QMessageBox.warning(self, APP_NAME, _t("pkexec is missing. Install it with: sudo apt install pkexec"))
+            return
+        text = (_t("Everything on this USB stick will be deleted:") + f"<br><br><b>{self.drive.currentText()}</b><br><br>"
+                + _t("Windows installer") + f" · {self.scheme.currentText()} · FAT32<br><br>" + _t("Go on?"))
+        if ui._styled_question(self, APP_NAME, text) != QMessageBox.StandardButton.Yes:
+            return
+        label = (self.facts.get("label") or "WINSTICK")[:11]
+        label = re.sub(r"[^A-Za-z0-9_-]", "", label) or "WINSTICK"
+        self._start_proc(WINDOWS_SCRIPT, [img, dev, self.scheme.currentData() or "gpt", label])
+
     def _start_proc(self, script, args):
         self.proc = QProcess(self)
         self.proc.setProcessChannelMode(QProcess.MergedChannels)
@@ -491,7 +591,7 @@ class Main(QMainWindow):
         self.bar.setValue(0)
         self.status.setText(_t("Asking for your password ..."))
         self._update()
-        self.proc.start("pkexec", ["/bin/sh", "-c", script, "digonto-usb"] + args)
+        self.proc.start("pkexec", ["/bin/bash", "-c", script, "digonto-usb"] + args)
 
     def _read(self):
         self._buf += bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
@@ -504,6 +604,22 @@ class Main(QMainWindow):
             if line == "@@WRITE":
                 self._phase = "write" if self.mode.currentData() == "image" else "format"
                 self.status.setText(_t("Writing - do not pull out the stick") if self._phase == "write" else _t("Formatting ..."))
+            elif line == "@@COPY":
+                self._phase = "copy"
+                self.bar.setRange(0, 100)
+                self.status.setText(_t("Copying the Windows files ..."))
+            elif line == "@@SPLIT":
+                self._phase = "split"
+                self.bar.setValue(0)
+                self.status.setText(_t("Splitting the big install.wim (over 4 GB) ..."))
+            elif line == "@@SYNC":
+                self._phase = "sync"
+                self.bar.setRange(0, 0)
+                self.status.setText(_t("Finishing - do not pull out the stick ..."))
+            elif self._phase in ("copy", "split"):
+                m = re.search(r"\((\d+)%\)|\s(\d+)%\s", " " + line + " ")
+                if m:
+                    self.bar.setValue(int(m.group(1) or m.group(2)))
             elif line == "@@CHECK":
                 self._phase = "check"
                 self.bar.setRange(0, 0)
@@ -530,7 +646,9 @@ class Main(QMainWindow):
         if code == 0 and res == "@@DONE":
             self.bar.setValue(100)
             self.status.setText(_t("Done - the USB stick is ready"))
-            if self.mode.currentData() == "image":
+            if self.mode.currentData() == "image" and getattr(self, "facts", {}).get("windows"):
+                QMessageBox.information(self, APP_NAME, _t("Done. Start the PC from the stick in UEFI mode to install Windows."))
+            elif self.mode.currentData() == "image":
                 QMessageBox.information(self, APP_NAME, _t("Done. You can take out the USB stick and start a computer from it."))
             else:
                 QMessageBox.information(self, APP_NAME, _t("Done. The USB stick is a normal drive again."))
@@ -539,7 +657,9 @@ class Main(QMainWindow):
             self.status.setText(_t("Cancelled"))
         else:
             why = {"@@DIFFERENT": _t("The check found differences - the stick may be faulty. Try another stick."),
-                   "@@ERR still in use": _t("The stick is still in use. Close the files and windows that use it and try again.")}
+                   "@@ERR still in use": _t("The stick is still in use. Close the files and windows that use it and try again."),
+                   "@@ERR not windows": _t("This image has no Windows installer files (sources/install.wim)."),
+                   "@@ERR wimtools missing": _t("A helper is missing. Install it with: sudo apt install wimtools")}
             msg = why.get(res, _t("Writing failed. Try another USB port or another stick."))
             self.status.setText(_t("Failed"))
             QMessageBox.warning(self, APP_NAME, msg)
